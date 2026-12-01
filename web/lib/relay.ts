@@ -2,7 +2,7 @@ import "server-only";
 import { after } from "next/server";
 import { decodeEventLog, type Address, type Hex } from "viem";
 import { scaleTicketAbi } from "./abi";
-import { publicClient, readHouse, readRoles, readTicket } from "./chain";
+import { publicClient, readConfirmRound, readHouse, readRoles, readTicket } from "./chain";
 import { agentSigner } from "./agent/signer";
 import { runAgent } from "./agent/run";
 import { confirmTypedData } from "./typed";
@@ -37,7 +37,7 @@ export async function relayConfirm(p: { ticketId: number; observed: bigint; witn
   const valid = await publicClient.verifyTypedData({
     address: p.witness,
     signature: p.signature,
-    ...confirmTypedData({ ticketId: BigInt(p.ticketId), observedQuantity: p.observed, payee: ticket.payee, evidenceHash: ticket.evidenceHash, deadline: p.deadline }),
+    ...confirmTypedData({ ticketId: BigInt(p.ticketId), observedQuantity: p.observed, payee: ticket.payee, evidenceHash: ticket.evidenceHash, round: await readConfirmRound(p.ticketId), deadline: p.deadline }),
   });
   if (!valid) throw new RelayError("Signature does not match this confirmer and ticket", 401);
 

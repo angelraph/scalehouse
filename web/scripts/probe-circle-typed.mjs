@@ -30,11 +30,12 @@ const typed = {
       { name: "observedQuantity", type: "uint64" },
       { name: "payee", type: "address" },
       { name: "evidenceHash", type: "bytes32" },
+      { name: "round", type: "uint256" },
       { name: "deadline", type: "uint256" },
     ],
   },
   primaryType: "Confirm",
-  message: { ticketId: "13", observedQuantity: "1000", payee: "0x8A2b0FFb644206d8c7be908d87b043C9ABB8874B", evidenceHash: "0x" + "11".repeat(32), deadline: "9999999999" },
+  message: { ticketId: "13", observedQuantity: "1000", payee: "0x8A2b0FFb644206d8c7be908d87b043C9ABB8874B", evidenceHash: "0x" + "11".repeat(32), round: "0", deadline: "9999999999" },
 };
 const sig = (await circle.signTypedData({ walletId: w.id, data: JSON.stringify(typed) })).data.signature;
 const { EIP712Domain, ...types } = typed.types;
@@ -42,7 +43,7 @@ const rec = await recoverTypedDataAddress({
   domain: typed.domain,
   types,
   primaryType: "Confirm",
-  message: { ...typed.message, ticketId: 13n, observedQuantity: 1000n, deadline: 9999999999n },
+  message: { ...typed.message, ticketId: 13n, observedQuantity: 1000n, round: 0n, deadline: 9999999999n },
   signature: sig,
 });
 console.log("wallet", w.address, "recovered", rec, rec.toLowerCase() === w.address.toLowerCase() ? "MATCH" : "MISMATCH");

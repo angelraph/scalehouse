@@ -35,11 +35,12 @@ console.log("cut ticket", ticketId.toString());
 
 const t = await pub.readContract({ address: ST, abi, functionName: "tickets", args: [ticketId] });
 const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
+const round = await pub.readContract({ address: ST, abi, functionName: "confirmRound", args: [ticketId] });
 const signature = await witness.signTypedData({
   domain: { name: "ScaleTicket", version: "1", chainId: chain.id, verifyingContract: ST },
-  types: { Confirm: [{ name: "ticketId", type: "uint256" }, { name: "observedQuantity", type: "uint64" }, { name: "payee", type: "address" }, { name: "evidenceHash", type: "bytes32" }, { name: "deadline", type: "uint256" }] },
+  types: { Confirm: [{ name: "ticketId", type: "uint256" }, { name: "observedQuantity", type: "uint64" }, { name: "payee", type: "address" }, { name: "evidenceHash", type: "bytes32" }, { name: "round", type: "uint256" }, { name: "deadline", type: "uint256" }] },
   primaryType: "Confirm",
-  message: { ticketId, observedQuantity: 2000n, payee: t[2], evidenceHash: t[5], deadline },
+  message: { ticketId, observedQuantity: 2000n, payee: t[2], evidenceHash: t[5], round, deadline },
 });
 const relay = await fetch(`${site}/api/relay/confirm`, {
   method: "POST",

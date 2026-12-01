@@ -5,7 +5,9 @@ import { useState } from "react";
 import type { Address, Hex } from "viem";
 import { useWallet } from "./Providers";
 import { RequireWallet } from "./Wallet";
+import { scaleTicketAbi } from "@/lib/abi";
 import { qty, toQty } from "@/lib/format";
+import { scaleTicketAddress } from "@/lib/network";
 import { confirmTypedData } from "@/lib/typed";
 
 /**
@@ -15,7 +17,7 @@ import { confirmTypedData } from "@/lib/typed";
  */
 export function WitnessPanel(props: { ticketId: number; houseId: number; claimed: string; payee: Address; evidenceHash: Hex }) {
   const router = useRouter();
-  const { address, wallet } = useWallet();
+  const { address, wallet, publicClient } = useWallet();
   const [count, setCount] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: string; text: string } | null>(null);
@@ -32,11 +34,18 @@ export function WitnessPanel(props: { ticketId: number; houseId: number; claimed
     setBusy(true);
     try {
       const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
+      const round = (await publicClient.readContract({
+        address: scaleTicketAddress,
+        abi: scaleTicketAbi,
+        functionName: "confirmRound",
+        args: [BigInt(props.ticketId)],
+      })) as bigint;
       const typed = confirmTypedData({
         ticketId: BigInt(props.ticketId),
         observedQuantity: observed,
         payee: props.payee,
         evidenceHash: props.evidenceHash,
+        round,
         deadline,
       });
       const signature = await wallet().signTypedData({ account: address!, ...typed });

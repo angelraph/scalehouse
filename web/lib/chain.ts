@@ -78,6 +78,11 @@ export async function readTicket(id: number): Promise<Ticket | null> {
   return toTicket(id, t);
 }
 
+/** The ticket's confirmation round, which is part of what a witness signs. */
+export async function readConfirmRound(id: number): Promise<bigint> {
+  return (await publicClient.readContract({ ...st, functionName: "confirmRound", args: [BigInt(id)] })) as bigint;
+}
+
 export async function readTickets(ids: number[]): Promise<Ticket[]> {
   if (!ids.length) return [];
   const out: Ticket[] = [];

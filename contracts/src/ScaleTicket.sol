@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.26;
+pragma solidity 0.8.26;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -30,11 +30,17 @@ contract ScaleTicket is EIP712, Ownable2Step, Pausable, ReentrancyGuard {
     uint16 public constant MAX_QTY_TOLERANCE_BPS = 2000; // 20%
     uint16 public constant MAX_LEVY_BPS = 1000; // 10%
 
+    /// Gas kept back while a token is called, so a refusal can still be recorded if the token
+    /// call runs out of gas. If the token call used up nearly all of what it was given, the
+    /// whole `release` reverts instead of being mistaken for a token refusal.
+    uint256 public constant TOKEN_CALL_GAS_RESERVE = 80_000;
+    uint256 public constant TOKEN_CALL_GAS_SLACK = 20_000;
+
     uint8 public constant ROLE_ISSUER = 1;
     uint8 public constant ROLE_WITNESS = 2;
 
     bytes32 public constant CONFIRM_TYPEHASH = keccak256(
-        "Confirm(uint256 ticketId,uint64 observedQuantity,address payee,bytes32 evidenceHash,uint256 deadline)"
+        "Confirm(uint256 ticketId,uint64 observedQuantity,address payee,bytes32 evidenceHash,uint256 round,uint256 deadline)"
     );
 
     enum Status {
@@ -61,7 +67,11 @@ contract ScaleTicket is EIP712, Ownable2Step, Pausable, ReentrancyGuard {
         // Freezes: the ticket is locked until the house owner reviews it.
         QuantityMismatch,
         AmountMismatch,
-        PayeeMismatch
+        PayeeMismatch,
+        // Appended last so the numbers of the reasons above never change. A token transfer
+        // failed (for example a blocklisted payee or levy recipient): nothing moved, and the
+        // ticket stays Confirmed.
+        TransferFailed
     }
 
     struct House {
@@ -113,6 +123,11 @@ contract ScaleTicket is EIP712, Ownable2Step, Pausable, ReentrancyGuard {
     mapping(uint256 => mapping(bytes32 => uint256)) public evidenceTicket; // evidence -> ticket id
     mapping(uint256 => mapping(uint256 => uint256)) public spentOnDay; // house -> day -> gross
     mapping(uint256 => Ticket) public tickets;
+    /// Witness signatures already used, so a reopened ticket needs a fresh signature.
+    mapping(bytes32 => bool) public usedConfirmDigest;
+    /// Per-ticket confirmation round. Part of the signed message; bumped by `reopen`, so a
+    /// signature from an earlier round can never confirm a reopened ticket.
+    mapping(uint256 => uint256) public confirmRound;
 
     event HouseCreated(uint256 indexed houseId, address indexed owner, address token, string name);
     event HouseOwnershipOffered(uint256 indexed houseId, address indexed to);
@@ -173,6 +188,11 @@ contract ScaleTicket is EIP712, Ownable2Step, Pausable, ReentrancyGuard {
     error SignatureExpired();
     error BadSignature();
     error ZeroAddress();
+    error SignatureAlreadyUsed();
+    error RenounceDisabled();
+    error NotSelf();
+    error InsufficientGas();
+    error TokenCallOutOfGas();
 
     constructor(address protocolAdmin) EIP712("ScaleTicket", "1") Ownable(protocolAdmin) {}
 
@@ -184,6 +204,9 @@ contract ScaleTicket is EIP712, Ownable2Step, Pausable, ReentrancyGuard {
     }
 
     /// @notice Opens a house. The caller becomes its owner and the wallet it pays from.
+    /// @dev `token` must be a standard ERC-20 that delivers exactly the amount transferred, such
+    ///      as USDC or EURC. Fee-on-transfer and rebasing tokens are not supported: the contract
+    ///      records the full amount as paid whenever the transfer call succeeds.
     function createHouse(
         IERC20 token,
         string calldata name,
@@ -216,6 +239,7 @@ contract ScaleTicket is EIP712, Ownable2Step, Pausable, ReentrancyGuard {
     function acceptHouse(uint256 houseId) external {
         House storage h = houses[houseId];
         if (h.pendingOwner != msg.sender) revert NotPendingOwner();
+        if (msg.sender == h.agent) revert RoleConflict();
         h.owner = msg.sender;
         h.pendingOwner = address(0);
         emit HouseOwnershipAccepted(houseId, msg.sender);
@@ -346,9 +370,15 @@ contract ScaleTicket is EIP712, Ownable2Step, Pausable, ReentrancyGuard {
         if (block.timestamp > deadline) revert SignatureExpired();
         Ticket storage t = tickets[ticketId];
         bytes32 digest = _hashTypedDataV4(
-            keccak256(abi.encode(CONFIRM_TYPEHASH, ticketId, observedQuantity, t.payee, t.evidenceHash, deadline))
+            keccak256(
+                abi.encode(
+                    CONFIRM_TYPEHASH, ticketId, observedQuantity, t.payee, t.evidenceHash, confirmRound[ticketId], deadline
+                )
+            )
         );
         if (!SignatureChecker.isValidSignatureNow(witness, digest, signature)) revert BadSignature();
+        if (usedConfirmDigest[digest]) revert SignatureAlreadyUsed();
+        usedConfirmDigest[digest] = true;
         _confirm(ticketId, witness, observedQuantity);
     }
 
@@ -380,15 +410,43 @@ contract ScaleTicket is EIP712, Ownable2Step, Pausable, ReentrancyGuard {
         uint256 gross = _gross(t.confirmedQuantity, t.unitPrice);
         uint256 levy = (gross * h.levyBps) / 10_000;
 
+        // Effects first. They are undone below if the transfers fail.
         t.status = Status.Paid;
         t.settledAt = uint64(block.timestamp);
-        spentOnDay[houseId][block.timestamp / 1 days] += gross;
+        uint256 day = block.timestamp / 1 days;
+        spentOnDay[houseId][day] += gross;
 
-        h.token.safeTransferFrom(h.owner, t.payee, gross - levy);
-        if (levy > 0) h.token.safeTransferFrom(h.owner, h.levyRecipient, levy);
+        // Both transfers run inside one self-call, so they stand or fall together: a failure in
+        // either one rolls back the other and the refusal below is recorded publicly.
+        uint256 callGas = _tokenCallGas();
+        try this.executePayout{gas: callGas}(h.token, h.owner, t.payee, gross - levy, h.levyRecipient, levy) {}
+        catch {
+            _requireNotGasStarved(callGas);
+            t.status = Status.Confirmed;
+            t.settledAt = 0;
+            spentOnDay[houseId][day] -= gross;
+            emit ReleaseRefused(ticketId, houseId, Reason.TransferFailed, rationaleHash);
+            return (false, Reason.TransferFailed);
+        }
 
         emit TicketReleased(ticketId, houseId, t.payee, gross, levy, rationaleHash);
         return (true, Reason.None);
+    }
+
+    /// @notice The two payout transfers, run as one unit. Only `release` can call it (through a
+    ///         self-call), so it cannot be used to move funds any other way.
+    function executePayout(IERC20 token, address from, address payee, uint256 net, address levyRecipient, uint256 levy)
+        external
+    {
+        if (msg.sender != address(this)) revert NotSelf();
+        token.safeTransferFrom(from, payee, net);
+        if (levy > 0) token.safeTransferFrom(from, levyRecipient, levy);
+    }
+
+    /// @notice Whether `from` holds and has approved at least `amount`. Read-only. `release`
+    ///         calls it through a self-call so a misbehaving token cannot make `release` revert.
+    function floatCovers(IERC20 token, address from, uint256 amount) external view returns (bool) {
+        return token.balanceOf(from) >= amount && token.allowance(from, address(this)) >= amount;
     }
 
     /// @notice Records an agent decision that moved no money (deferring a payment, chasing a
@@ -406,6 +464,7 @@ contract ScaleTicket is EIP712, Ownable2Step, Pausable, ReentrancyGuard {
         t.status = Status.Open;
         t.witness = address(0);
         t.confirmedQuantity = 0;
+        confirmRound[ticketId] += 1;
         emit TicketReopened(ticketId, t.houseId, reasonHash);
     }
 
@@ -431,6 +490,12 @@ contract ScaleTicket is EIP712, Ownable2Step, Pausable, ReentrancyGuard {
         _unpause();
     }
 
+    /// @notice Disabled. Renouncing would remove the emergency pause for good. Ownership can
+    ///         still move with the two-step `transferOwnership` / `acceptOwnership`.
+    function renounceOwnership() public pure override {
+        revert RenounceDisabled();
+    }
+
     // ---------------------------------------------------------------- views
 
     function grossOf(uint256 ticketId) external view returns (uint256) {
@@ -451,7 +516,11 @@ contract ScaleTicket is EIP712, Ownable2Step, Pausable, ReentrancyGuard {
     function confirmDigest(uint256 ticketId, uint64 observedQuantity, uint256 deadline) external view returns (bytes32) {
         Ticket storage t = tickets[ticketId];
         return _hashTypedDataV4(
-            keccak256(abi.encode(CONFIRM_TYPEHASH, ticketId, observedQuantity, t.payee, t.evidenceHash, deadline))
+            keccak256(
+                abi.encode(
+                    CONFIRM_TYPEHASH, ticketId, observedQuantity, t.payee, t.evidenceHash, confirmRound[ticketId], deadline
+                )
+            )
         );
     }
 
@@ -469,7 +538,8 @@ contract ScaleTicket is EIP712, Ownable2Step, Pausable, ReentrancyGuard {
         t.witness = witness;
         uint256 claimed = t.quantity;
         uint256 diff = observed > claimed ? observed - claimed : claimed - observed;
-        if (observed == 0 || diff * 10_000 > claimed * h.quantityToleranceBps) {
+        uint64 accepted = observed < t.quantity ? observed : t.quantity;
+        if (observed == 0 || diff * 10_000 > claimed * h.quantityToleranceBps || _gross(accepted, t.unitPrice) == 0) {
             t.confirmedQuantity = observed;
             t.status = Status.Frozen;
             emit TicketConfirmed(ticketId, houseId, witness, observed, 0);
@@ -477,7 +547,7 @@ contract ScaleTicket is EIP712, Ownable2Step, Pausable, ReentrancyGuard {
             return;
         }
 
-        t.confirmedQuantity = observed < t.quantity ? observed : t.quantity;
+        t.confirmedQuantity = accepted;
         t.status = Status.Confirmed;
         emit TicketConfirmed(ticketId, houseId, witness, observed, t.confirmedQuantity);
     }
@@ -499,10 +569,31 @@ contract ScaleTicket is EIP712, Ownable2Step, Pausable, ReentrancyGuard {
         if (gross > h.maxTicket) return Reason.OverTicketCap;
         if (gross > effectivePayeeCap(houseId, t.payee)) return Reason.OverPayeeCap;
         if (spentOnDay[houseId][block.timestamp / 1 days] + gross > h.dailyCap) return Reason.OverDailyCap;
-        if (h.token.balanceOf(h.owner) < gross || h.token.allowance(h.owner, address(this)) < gross) {
-            return Reason.InsufficientFloat;
+        // The token is untrusted: if it reverts on a plain balance or allowance read, that is a
+        // public refusal too, not a revert.
+        uint256 callGas = _tokenCallGas();
+        try this.floatCovers{gas: callGas}(h.token, h.owner, gross) returns (bool covered) {
+            if (!covered) return Reason.InsufficientFloat;
+        } catch {
+            _requireNotGasStarved(callGas);
+            return Reason.TransferFailed;
         }
         return Reason.None;
+    }
+
+    /// Gas to hand a token call: everything except the reserve kept for recording a refusal.
+    function _tokenCallGas() internal view returns (uint256) {
+        uint256 available = gasleft();
+        if (available < TOKEN_CALL_GAS_RESERVE + TOKEN_CALL_GAS_SLACK) revert InsufficientGas();
+        return available - TOKEN_CALL_GAS_RESERVE;
+    }
+
+    /// A failed token call that left almost nothing of its allowance ran out of gas. That is
+    /// the caller's gas problem, not a token refusal, so the whole call reverts. The self-call
+    /// frame hands back up to 1/64 of the gas it was given (twice that, to be safe, plus the
+    /// 63/64 rule when the reserve is small), so that share is added to the threshold.
+    function _requireNotGasStarved(uint256 callGas) internal view {
+        if (gasleft() < TOKEN_CALL_GAS_RESERVE + TOKEN_CALL_GAS_SLACK + callGas / 16) revert TokenCallOutOfGas();
     }
 
     function _gross(uint256 quantity, uint256 unitPrice) internal pure returns (uint256) {

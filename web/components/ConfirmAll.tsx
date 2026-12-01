@@ -41,7 +41,8 @@ export function ConfirmAll({ houseId, open }: { houseId: number; open: Open[] })
       try {
         const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
         const observed = BigInt(t.quantity);
-        const typed = confirmTypedData({ ticketId: BigInt(t.id), observedQuantity: observed, payee: t.payee, evidenceHash: t.evidenceHash, deadline });
+        const round = (await publicClient.readContract({ address: scaleTicketAddress, abi: scaleTicketAbi, functionName: "confirmRound", args: [BigInt(t.id)] })) as bigint;
+        const typed = confirmTypedData({ ticketId: BigInt(t.id), observedQuantity: observed, payee: t.payee, evidenceHash: t.evidenceHash, round, deadline });
         const signature = await wallet().signTypedData({ account: address!, ...typed });
         const res = await fetch("/api/relay/confirm", {
           method: "POST",

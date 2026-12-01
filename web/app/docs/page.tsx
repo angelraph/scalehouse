@@ -149,6 +149,7 @@ release(ticketId, payee, amount, rationaleHash)         // agent
             ["OverPayeeCap", "Refused", "Above this counterparty's limit."],
             ["InsufficientFloat", "Refused", "The paying wallet's balance or budget is short."],
             ["Paused", "Refused", "The house or the protocol is paused."],
+            ["TransferFailed", "Refused", "The token refused the transfer (for example a blocked wallet). Nothing moved."],
             ["PayeeMismatch", "Frozen", "The agent named a different wallet than the ticket."],
             ["AmountMismatch", "Frozen", "The agent named a different amount than the rule."],
             ["QuantityMismatch", "Frozen", "The witness's count was too far from the claim."],

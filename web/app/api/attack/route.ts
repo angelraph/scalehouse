@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createWalletClient, decodeEventLog, encodePacked, getAddress, http, isAddress, keccak256, parseEventLogs, type Address, type Hex, type TransactionReceipt } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { scaleTicketAbi } from "@/lib/abi";
-import { publicClient, readTicket, rpcUrl } from "@/lib/chain";
+import { publicClient, readConfirmRound, readTicket, rpcUrl } from "@/lib/chain";
 import { sql } from "@/lib/db";
 import { evidenceHash, grossOf, money } from "@/lib/format";
 import { CHAIN_ID, chain, isMainnet, scaleTicketAddress, siteUrl } from "@/lib/network";
@@ -104,7 +104,7 @@ export async function POST(req: Request) {
     const t = (await readTicket(Number(id)))!;
     const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
     const signature = await witness.signTypedData(
-      confirmTypedData({ ticketId: id, observedQuantity: observed, payee: t.payee, evidenceHash: t.evidenceHash, deadline }),
+      confirmTypedData({ ticketId: id, observedQuantity: observed, payee: t.payee, evidenceHash: t.evidenceHash, round: await readConfirmRound(Number(id)), deadline }),
     );
     const r = await agent.write("confirmBySig", [id, observed, witness.address, deadline, signature]);
     const o = outcome(r);

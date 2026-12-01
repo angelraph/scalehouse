@@ -1,6 +1,6 @@
 import "server-only";
 import type { Hex } from "viem";
-import { readHouse, readRoles, readTicket } from "./chain";
+import { readConfirmRound, readHouse, readRoles, readTicket } from "./chain";
 import { circle } from "./circle";
 import { createConfirmer, confirmersOf, type Confirmer } from "./confirmers";
 import { sql } from "./db";
@@ -83,7 +83,7 @@ export async function tryAutoApprove(ticketId: number): Promise<AutoResult> {
   if (s.risk !== "clear") return { approved: false, reason: `The payee's screening came back ${s.risk}, so a person needs to confirm it.` };
 
   const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
-  const typed = confirmTypedData({ ticketId: BigInt(ticketId), observedQuantity: ticket.quantity, payee: ticket.payee, evidenceHash: ticket.evidenceHash, deadline });
+  const typed = confirmTypedData({ ticketId: BigInt(ticketId), observedQuantity: ticket.quantity, payee: ticket.payee, evidenceHash: ticket.evidenceHash, round: await readConfirmRound(ticketId), deadline });
   const data = JSON.stringify(
     {
       ...typed,

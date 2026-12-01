@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import type { Hex } from "viem";
-import { readRoles, readTicket } from "@/lib/chain";
+import { readConfirmRound, readRoles, readTicket } from "@/lib/chain";
 import { circle } from "@/lib/circle";
 import { confirmerByToken } from "@/lib/confirmers";
 import { RelayError, relayConfirm } from "@/lib/relay";
@@ -31,7 +31,7 @@ export async function POST(req: Request) {
   if (((await readRoles(who.houseId, who.address)) & 2) === 0) return bad("The owner hasn't finished adding you yet. Ask them to tap Add again.", 403);
 
   const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
-  const typed = confirmTypedData({ ticketId: BigInt(ticketId), observedQuantity: observed, payee: ticket.payee, evidenceHash: ticket.evidenceHash, deadline });
+  const typed = confirmTypedData({ ticketId: BigInt(ticketId), observedQuantity: observed, payee: ticket.payee, evidenceHash: ticket.evidenceHash, round: await readConfirmRound(ticketId), deadline });
   const data = JSON.stringify(
     {
       ...typed,

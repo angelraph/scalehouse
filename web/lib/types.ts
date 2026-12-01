@@ -17,6 +17,7 @@ export const REASON = [
   "QuantityMismatch",
   "AmountMismatch",
   "PayeeMismatch",
+  "TransferFailed",
 ] as const;
 export type ReasonName = (typeof REASON)[number];
 
@@ -35,6 +36,7 @@ export const REASON_TEXT: Record<ReasonName, string> = {
   QuantityMismatch: "The witness counted a different quantity than the ticket claims.",
   AmountMismatch: "The agent asked to pay a different amount than the rule allows.",
   PayeeMismatch: "The agent named a different wallet than the one locked on the ticket.",
+  TransferFailed: "The payment could not be sent (for example a wallet the token blocks). Nothing moved. The owner can cancel the ticket or fix the recipient.",
 };
 
 export const FREEZE_REASONS: ReasonName[] = ["QuantityMismatch", "AmountMismatch", "PayeeMismatch"];

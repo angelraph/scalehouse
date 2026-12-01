@@ -7,6 +7,8 @@ export const confirmTypedData = (msg: {
   observedQuantity: bigint;
   payee: Address;
   evidenceHash: Hex;
+  /** The ticket's current `confirmRound`. A reopen bumps it, which retires older signatures. */
+  round: bigint;
   deadline: bigint;
 }) =>
   ({
@@ -17,6 +19,7 @@ export const confirmTypedData = (msg: {
         { name: "observedQuantity", type: "uint64" },
         { name: "payee", type: "address" },
         { name: "evidenceHash", type: "bytes32" },
+        { name: "round", type: "uint256" },
         { name: "deadline", type: "uint256" },
       ],
     },

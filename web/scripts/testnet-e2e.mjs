@@ -44,7 +44,7 @@ const agent = wallet(env.AGENT_KEY);
 const witnessAcct = privateKeyToAccount(env.WITNESS_KEY);
 const supplier = env.SUPPLIER_ADDRESS;
 
-const REASON = ["None","NotConfirmed","AlreadyPaid","TicketFrozen","TicketVoided","Paused","OverTicketCap","OverPayeeCap","OverDailyCap","InsufficientFloat","QuantityMismatch","AmountMismatch","PayeeMismatch"];
+const REASON = ["None","NotConfirmed","AlreadyPaid","TicketFrozen","TicketVoided","Paused","OverTicketCap","OverPayeeCap","OverDailyCap","InsufficientFloat","QuantityMismatch","AmountMismatch","PayeeMismatch","TransferFailed"];
 const erc20 = [
   { type: "function", name: "approve", stateMutability: "nonpayable", inputs: [{ name: "s", type: "address" }, { name: "a", type: "uint256" }], outputs: [{ type: "bool" }] },
   { type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ name: "a", type: "address" }], outputs: [{ type: "uint256" }] },
@@ -75,11 +75,12 @@ async function cut(houseId, rateId, qty, ref) {
 async function witness(ticketId, observed) {
   const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
   const t = await pub.readContract({ address: ST, abi, functionName: "tickets", args: [ticketId] });
+  const round = await pub.readContract({ address: ST, abi, functionName: "confirmRound", args: [ticketId] });
   const signature = await witnessAcct.signTypedData({
     domain: { name: "ScaleTicket", version: "1", chainId: chain.id, verifyingContract: ST },
-    types: { Confirm: [{ name: "ticketId", type: "uint256" }, { name: "observedQuantity", type: "uint64" }, { name: "payee", type: "address" }, { name: "evidenceHash", type: "bytes32" }, { name: "deadline", type: "uint256" }] },
+    types: { Confirm: [{ name: "ticketId", type: "uint256" }, { name: "observedQuantity", type: "uint64" }, { name: "payee", type: "address" }, { name: "evidenceHash", type: "bytes32" }, { name: "round", type: "uint256" }, { name: "deadline", type: "uint256" }] },
     primaryType: "Confirm",
-    message: { ticketId, observedQuantity: observed, payee: t[2], evidenceHash: t[5], deadline },
+    message: { ticketId, observedQuantity: observed, payee: t[2], evidenceHash: t[5], round, deadline },
   });
   // The agent relays the witness's signature, so the witness never needs gas.
   return tx(agent, "confirmBySig", [ticketId, observed, witnessAcct.address, deadline, signature]);
